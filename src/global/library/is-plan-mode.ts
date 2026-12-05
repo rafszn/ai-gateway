@@ -10,10 +10,10 @@ type GatewayBody = {
 };
 
 function isPlanMode(body: GatewayBody): boolean {
-  const messages = body.messages ?? body.input ?? [];
+  let mode: "plan" | "default" | undefined;
 
-  return messages.some((message) => {
-    if (message.role !== "developer" && message.role !== "system") return false;
+  for (const message of body.messages ?? body.input ?? []) {
+    if (message.role !== "developer" && message.role !== "system") continue;
 
     const text = [
       message.text ?? "",
@@ -23,8 +23,17 @@ function isPlanMode(body: GatewayBody): boolean {
         : []),
     ].join("\n");
 
-    return /<collaboration_mode>\s*#\s*Plan Mode\b/i.test(text);
-  });
+    for (const [, header] of text.matchAll(
+      /<collaboration_mode>\s*#\s*([^\r\n]+)/g,
+    )) {
+      if (/^Plan Mode\b/i.test(header.trim())) mode = "plan";
+      if (/^Collaboration Mode:\s*Default\b/i.test(header.trim())) {
+        mode = "default";
+      }
+    }
+  }
+
+  return mode === "plan";
 }
 
 export { isPlanMode };
