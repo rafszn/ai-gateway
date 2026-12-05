@@ -14,7 +14,6 @@ import { HTTP_STATUS } from "../../../global/constants/http-status-codes.js";
 import type { UsageStatus } from "../../../data/models/usage/usage.types.js";
 import type { ApiKeyRecord } from "../../../data/models/api-key/api-key.types.js";
 import type { GatewayApiKeyContext } from "../../../global/middlewares/authenticate-api-key.js";
-import { isPlanMode } from "../../../global/library/is-plan-mode.js";
 
 const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
@@ -221,11 +220,6 @@ export const createResponse: RequestHandler = async (request, response) => {
   const requestModel = getRequestedModel(request.body);
   const streamRequested =
     isRecord(request.body) && request.body.stream === true;
-
-  console.log("START");
-  console.log(request.body);
-  console.log(isPlanMode(request.body), "isPlanMode");
-  console.log("STOP");
 
   logger.info("Responses request started", {
     requestId,
