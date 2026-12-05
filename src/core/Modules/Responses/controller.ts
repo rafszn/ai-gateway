@@ -221,6 +221,8 @@ export const createResponse: RequestHandler = async (request, response) => {
   const streamRequested =
     isRecord(request.body) && request.body.stream === true;
 
+  console.log(request.body, "FULL REQUEST");
+
   logger.info("Responses request started", {
     requestId,
     memberId: auth.memberId,
@@ -399,8 +401,8 @@ export const createResponse: RequestHandler = async (request, response) => {
       totalTokens: params.usage?.totalTokens ?? null,
       usagePersisted,
       latencyMs,
-      cachedTokens: params.usage?.cachedTokens ?? null, 
-      cacheWriteTokens: params.usage?.cacheWriteTokens ?? null, 
+      cachedTokens: params.usage?.cachedTokens ?? null,
+      cacheWriteTokens: params.usage?.cacheWriteTokens ?? null,
       reasoningTokens: params.usage?.reasoningTokens ?? null,
       actualTokenUnits,
     });
