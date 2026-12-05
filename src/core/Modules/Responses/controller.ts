@@ -221,7 +221,9 @@ export const createResponse: RequestHandler = async (request, response) => {
   const streamRequested =
     isRecord(request.body) && request.body.stream === true;
 
-  console.log(request.body, "FULL REQUEST");
+  console.log("START");
+  console.log(JSON.stringify(request.body, null, 2));
+  console.log("STOP");
 
   logger.info("Responses request started", {
     requestId,
