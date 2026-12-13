@@ -8,7 +8,7 @@
     "build": "tsc",
     "dev": "tsx watch src/Bootstrap.ts",
     "make:module": "tsx scripts/make-module.ts",
-    "start": "npm run build && node dist/Bootstrap.js"
+    "start": "node dist/Bootstrap.js"
   },
   "keywords": [],
   "author": "",
