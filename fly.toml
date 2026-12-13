@@ -1,10 +1,10 @@
-# fly.toml app configuration file generated for gateway-01 on 2026-12-13T02:17:32+01:00
+# fly.toml app configuration file generated for rm-ai-gateway on 2026-12-13T01:34:15Z
 #
 # See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
-app = 'gateway-01'
-primary_region = 'lhr'
+app = 'rm-ai-gateway'
+primary_region = 'iad'
 
 [build]
 [env]
@@ -19,6 +19,6 @@ primary_region = 'lhr'
   processes = ['app']
 
 [[vm]]
-  memory = '1gb'
+  memory = '256mb'
   cpu_kind = 'shared'
   cpus = 1
