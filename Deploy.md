@@ -204,6 +204,21 @@ Monitor host capacity with:
 
 The deploy workflow restores the previous environment file and Compose service automatically if the new container does not become healthy.
 
+### Recover a failed first deployment
+
+If the first deployment creates a container but fails its health check, there is no previous image digest to restore. The workflow restores the environment file, stops the failed container, and retains it for log inspection. A later deploy refuses to continue while that unrecorded container exists.
+
+Inspect the staging container and its logs on the VPS:
+
+    docker ps -a --filter label=com.docker.compose.project=gateway-staging --filter label=com.docker.compose.service=gateway
+    docker logs --tail=200 <container-id>
+
+After confirming the container is the stopped one from the failed first deployment, remove that exact container:
+
+    docker rm <container-id>
+
+Do not remove a running gateway container. Then rerun the failed staging job to reuse its published image digest, or start a new workflow run from main.
+
 For a manual rollback, find the previous pinned digest in the deployment job output, then set GATEWAY_IMAGE in the selected environment file to that digest. Pull and recreate the gateway:
 
     cd "$HOME/opt/inference"
