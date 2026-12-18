@@ -1,0 +1,19 @@
+Dockerfile
+.dockerignore
+node_modules
+.git
+.github
+.env
+.env.*
+**/.env
+**/.env.*
+dist
+coverage
+logs
+*.pem
+*.key
+*.log
+AGENTS.md
+Deploy.md
+README.md
+AI-GATEWAY - architecture reference.md

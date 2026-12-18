@@ -1,0 +1,514 @@
+name: Deploy Compose gateway
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Compose environment to update
+        required: true
+        type: string
+      image_ref:
+        description: Immutable GHCR image digest
+        required: true
+        type: string
+      source_sha:
+        description: Source commit for the Compose definition
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: ${{ inputs.target }}
+    concurrency:
+      group: ai-gateway-vps-deploy
+      cancel-in-progress: false
+
+    steps:
+      - name: Check out deployment manifest
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Deploy pinned image
+        shell: bash
+        timeout-minutes: 85
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          : "${VPS_HOST:?Set VPS_HOST in the selected GitHub Environment}"
+          : "${VPS_USER:?Set VPS_USER in the selected GitHub Environment}"
+          : "${VPS_SSH_KEY:?Set VPS_SSH_KEY in the selected GitHub Environment}"
+          : "${VPS_KNOWN_HOSTS:?Set VPS_KNOWN_HOSTS in the selected GitHub Environment}"
+
+          if [[ ! "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "VPS_HOST must be an IPv4 address or DNS name." >&2
+            exit 1
+          fi
+
+          if [[ ! "$VPS_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
+            echo "VPS_USER has an unsupported format." >&2
+            exit 1
+          fi
+
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid source commit." >&2
+            exit 1
+          fi
+
+          image_pattern='^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}$'
+          if [[ ! "$IMAGE_REF" =~ $image_pattern ]]; then
+            echo "IMAGE_REF must be a pinned GHCR digest." >&2
+            exit 1
+          fi
+
+          case "$TARGET" in
+            staging|production)
+              ;;
+            *)
+              echo "Unsupported deployment target: $TARGET" >&2
+              exit 1
+              ;;
+          esac
+
+          key_file="$RUNNER_TEMP/ai_gateway_vps_key"
+          known_hosts_file="$RUNNER_TEMP/ai_gateway_known_hosts"
+          remote_dir="/tmp/ai-gateway-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          remote_started=false
+
+          printf '%s\n' "$VPS_SSH_KEY" > "$key_file"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 600 "$key_file" "$known_hosts_file"
+
+          ssh_options=(
+            -i "$key_file"
+            -o "UserKnownHostsFile=$known_hosts_file"
+            -o StrictHostKeyChecking=yes
+            -o IdentitiesOnly=yes
+            -o BatchMode=yes
+            -o ConnectTimeout=15
+            -o ServerAliveInterval=20
+            -o ServerAliveCountMax=3
+          )
+
+          cleanup_local() {
+            local status=$?
+            if [[ "$remote_started" != true ]]; then
+              printf -v remove_remote_dir 'rm -rf -- %q' "$remote_dir"
+              timeout --signal=TERM --kill-after=5s 15s \
+                ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "$remove_remote_dir" \
+                </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -f -- "$key_file" "$known_hosts_file"
+            exit "$status"
+          }
+          trap cleanup_local EXIT
+
+          if [[ ! "$remote_dir" =~ ^/tmp/ai-gateway-deploy-[0-9]+-[0-9]+$ ]]; then
+            echo "Invalid temporary deployment directory." >&2
+            exit 1
+          fi
+
+          printf -v make_remote_dir 'install -d -m 700 -- %q' "$remote_dir"
+          timeout --signal=TERM --kill-after=10s 30s \
+            ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "$make_remote_dir" \
+            </dev/null
+
+          timeout --signal=TERM --kill-after=15s 300s \
+            scp "${ssh_options[@]}" docker-compose.yml \
+              "$VPS_USER@$VPS_HOST:$remote_dir/" </dev/null
+
+          printf -v remote_command 'bash -s -- %q %q %q %q %q' \
+            "$TARGET" "$IMAGE_REF" "$SOURCE_SHA" "$remote_dir" \
+            "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          remote_started=true
+          timeout --signal=TERM --kill-after=30s 80m \
+            ssh "${ssh_options[@]}" "$VPS_USER@$VPS_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+
+          target="${1:?Missing deployment target}"
+          image_ref="${2:?Missing image reference}"
+          source_sha="${3:?Missing source commit}"
+          remote_dir="${4:?Missing temporary directory}"
+          run_token="${5:?Missing workflow run identifier}"
+
+          if [[ ! "$remote_dir" =~ ^/tmp/ai-gateway-deploy-[0-9]+-[0-9]+$ ]]; then
+            echo "Invalid temporary deployment directory." >&2
+            exit 1
+          fi
+
+          if [[ ! "$run_token" =~ ^[0-9]+-[0-9]+$ ]]; then
+            echo "Invalid workflow run identifier." >&2
+            exit 1
+          fi
+
+          if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid source commit." >&2
+            exit 1
+          fi
+
+          image_pattern='^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[0-9a-f]{64}$'
+          if [[ ! "$image_ref" =~ $image_pattern ]]; then
+            echo "Image reference is not a pinned GHCR digest." >&2
+            exit 1
+          fi
+
+          case "$target" in
+            staging)
+              project="gateway-staging"
+              env_file_name=".env.staging"
+              expected_port="5001"
+              ;;
+            production)
+              project="gateway-production"
+              env_file_name=".env.production"
+              expected_port="5000"
+              ;;
+            *)
+              echo "Unsupported deployment target: $target" >&2
+              exit 1
+              ;;
+          esac
+
+          if ! command -v timeout >/dev/null 2>&1; then
+            echo "The VPS must provide the timeout command." >&2
+            exit 1
+          fi
+
+          app_dir="$HOME/opt/ai-gateway"
+          env_path="$app_dir/$env_file_name"
+          candidate_compose="$app_dir/.docker-compose-${run_token}.yml"
+          current_compose="$app_dir/docker-compose.yml"
+          next_env=""
+          activated=0
+          old_image=""
+          backup_env="$remote_dir/previous.env"
+          backup_compose="$remote_dir/previous-compose.yml"
+
+          compose() {
+            local environment_file="$1"
+            local compose_file="$2"
+            shift 2
+
+            local action="${1:-}"
+            local duration="60s"
+            local status
+
+            case "$action" in
+              pull)
+                duration="30m"
+                ;;
+              up)
+                duration="180s"
+                ;;
+              config)
+                duration="120s"
+                ;;
+            esac
+
+            if timeout --signal=TERM --kill-after=15s "$duration" \
+              docker compose -p "$project" -f "$compose_file" \
+                --project-directory "$app_dir" \
+                --env-file "$environment_file" "$@" </dev/null; then
+              return 0
+            else
+              status=$?
+              echo "Compose command failed with exit code $status." >&2
+              return "$status"
+            fi
+          }
+
+          inspect() {
+            timeout --signal=TERM --kill-after=5s 15s \
+              docker inspect "$@" </dev/null
+          }
+
+          read_env_value() {
+            local key="$1"
+            local file="$2"
+
+            awk -v prefix="${key}=" '
+              index($0, prefix) == 1 {
+                value = substr($0, length(prefix) + 1)
+                if (value ~ /^".*"$/) {
+                  sub(/^"/, "", value)
+                  sub(/"$/, "", value)
+                } else if (
+                  substr(value, 1, 1) == sprintf("%c", 39) &&
+                  substr(value, length(value), 1) == sprintf("%c", 39)
+                ) {
+                  value = substr(value, 2, length(value) - 2)
+                }
+                print value
+                exit
+              }
+            ' "$file"
+          }
+
+          wait_healthy() {
+            local environment_file="$1"
+            local compose_file="$2"
+            local container_id=""
+            local health_status=""
+            local attempt
+
+            echo "Waiting up to four minutes for the gateway health check."
+            for ((attempt = 0; attempt < 120; attempt++)); do
+              if ! container_id="$(compose "$environment_file" "$compose_file" ps -q gateway)"; then
+                return 1
+              fi
+
+              if [[ -n "$container_id" ]]; then
+                if ! health_status="$(
+                  inspect --format \
+                    '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' \
+                    "$container_id"
+                )"; then
+                  return 1
+                fi
+
+                if [[ "$health_status" == "healthy" ]]; then
+                  echo "Gateway container is healthy."
+                  return 0
+                fi
+
+                if [[ "$health_status" == "unhealthy" || "$health_status" == "no-healthcheck" ]]; then
+                  echo "Gateway health check status: $health_status" >&2
+                  return 1
+                fi
+              fi
+
+              if (( (attempt + 1) % 15 == 0 )); then
+                echo "Still waiting for gateway health ($((attempt + 1))/120)."
+              fi
+              sleep 2
+            done
+
+            echo "Gateway did not become healthy within four minutes." >&2
+            return 1
+          }
+
+          cleanup_remote() {
+            local status=$?
+            trap - EXIT
+            set +e
+
+            if [[ "$status" -ne 0 && "$activated" -eq 1 ]]; then
+              echo "Deployment failed. Restoring the previous environment." >&2
+
+              if [[ -f "$backup_env" ]]; then
+                local restore_env
+                restore_env="$(mktemp "$env_path.restore.XXXXXX")"
+                cp -p "$backup_env" "$restore_env"
+                chmod 600 "$restore_env"
+                mv -f -- "$restore_env" "$env_path"
+              fi
+
+              if [[ -n "$old_image" && -f "$backup_compose" ]]; then
+                local restore_compose
+                restore_compose="$app_dir/.docker-compose-restore-${run_token}.yml"
+                cp -- "$backup_compose" "$restore_compose"
+                chmod 644 "$restore_compose"
+                mv -f -- "$restore_compose" "$current_compose"
+
+                compose "$env_path" "$current_compose" pull gateway || true
+                if compose "$env_path" "$current_compose" \
+                  up -d --no-build --remove-orphans gateway; then
+                  if wait_healthy "$env_path" "$current_compose"; then
+                    echo "Previous gateway image was restored."
+                  else
+                    echo "Previous gateway image did not become healthy." >&2
+                  fi
+                else
+                  echo "Could not restart the previous gateway image." >&2
+                fi
+              else
+                local container_ids
+                container_ids="$(
+                  docker ps --all --quiet \
+                    --filter "label=com.docker.compose.project=$project" \
+                    --filter "label=com.docker.compose.service=gateway"
+                )"
+                if [[ -n "$container_ids" ]]; then
+                  while IFS= read -r container_id; do
+                    [[ -n "$container_id" ]] && docker stop "$container_id" || true
+                  done <<< "$container_ids"
+                fi
+              fi
+            fi
+
+            [[ -n "$next_env" && -e "$next_env" ]] && rm -f -- "$next_env"
+            [[ -n "$candidate_compose" && -e "$candidate_compose" ]] && rm -f -- "$candidate_compose"
+            rm -rf -- "$remote_dir"
+            exit "$status"
+          }
+
+          trap cleanup_remote EXIT
+          trap 'exit 143' HUP INT TERM
+
+          install -d -m 700 -- "$app_dir"
+
+          if [[ ! -f "$env_path" ]]; then
+            echo "Environment file not found: $env_file_name" >&2
+            exit 1
+          fi
+
+          chmod 600 "$env_path"
+
+          runtime_env_file="$(read_env_value APP_ENV_FILE "$env_path")"
+          if [[ "$runtime_env_file" != "$env_file_name" ]]; then
+            echo "APP_ENV_FILE must match $env_file_name." >&2
+            exit 1
+          fi
+
+          configured_port="$(read_env_value GATEWAY_HOST_PORT "$env_path")"
+          if [[ "$configured_port" != "$expected_port" ]]; then
+            echo "GATEWAY_HOST_PORT must be $expected_port for $target." >&2
+            exit 1
+          fi
+
+          for variable in \
+            MONGO_URL \
+            SUPER_ADMIN_USERNAME \
+            SUPER_ADMIN_PASSWORD \
+            ADMIN_JWT_SECRET \
+            FOUNDRY_BASE_URL \
+            FOUNDRY_API_KEY; do
+            value="$(read_env_value "$variable" "$env_path")"
+            if [[ -z "$value" ]]; then
+              echo "Missing or empty runtime variable: $variable" >&2
+              exit 1
+            fi
+          done
+
+          admin_password="$(read_env_value SUPER_ADMIN_PASSWORD "$env_path")"
+          jwt_secret="$(read_env_value ADMIN_JWT_SECRET "$env_path")"
+          if (( ${#admin_password} < 12 )); then
+            echo "SUPER_ADMIN_PASSWORD must be at least 12 characters." >&2
+            exit 1
+          fi
+          if (( ${#jwt_secret} < 32 )); then
+            echo "ADMIN_JWT_SECRET must be at least 32 characters." >&2
+            exit 1
+          fi
+          unset admin_password jwt_secret value
+
+          if [[ ! -f "$remote_dir/docker-compose.yml" ]]; then
+            echo "Uploaded Compose definition not found." >&2
+            exit 1
+          fi
+
+          cp -- "$remote_dir/docker-compose.yml" "$candidate_compose"
+          chmod 644 "$candidate_compose"
+
+          old_image="$(read_env_value GATEWAY_IMAGE "$env_path")"
+          if [[ -n "$old_image" && ! "$old_image" =~ $image_pattern ]]; then
+            echo "The existing GATEWAY_IMAGE is not a pinned GHCR digest." >&2
+            exit 1
+          fi
+
+          existing_ids="$(
+            docker ps --all --quiet \
+              --filter "label=com.docker.compose.project=$project" \
+              --filter "label=com.docker.compose.service=gateway"
+          )"
+
+          if [[ -z "$old_image" && -n "$existing_ids" ]]; then
+            echo "An existing gateway container has no recorded image digest." >&2
+            exit 1
+          fi
+
+          if [[ -n "$old_image" && ! -f "$current_compose" ]]; then
+            echo "The current Compose definition is missing; rollback is unavailable." >&2
+            exit 1
+          fi
+
+          cp -p "$env_path" "$backup_env"
+          if [[ -f "$current_compose" ]]; then
+            cp -- "$current_compose" "$backup_compose"
+          fi
+
+          next_env="$(mktemp "$env_path.next.XXXXXX")"
+          awk -v value="$image_ref" '
+            BEGIN {
+              prefix = "GATEWAY_IMAGE="
+            }
+            index($0, prefix) == 1 {
+              if (!found) print prefix value
+              found = 1
+              next
+            }
+            { print }
+            END {
+              if (!found) print prefix value
+            }
+          ' "$env_path" > "$next_env"
+          chmod 600 "$next_env"
+
+          echo "Previous image: ${old_image:-none}"
+          echo "Candidate image: $image_ref"
+          echo "Source commit: $source_sha"
+
+          if ! compose "$next_env" "$candidate_compose" config --quiet; then
+            echo "Compose configuration is invalid." >&2
+            exit 1
+          fi
+
+          if ! compose "$next_env" "$candidate_compose" pull gateway; then
+            echo "Image pull failed. The active environment file was not changed." >&2
+            exit 1
+          fi
+
+          activated=1
+          mv -f -- "$next_env" "$env_path"
+          next_env=""
+          chmod 600 "$env_path"
+
+          if ! compose "$env_path" "$candidate_compose" \
+            up -d --no-build --remove-orphans gateway; then
+            echo "Gateway activation failed." >&2
+            exit 1
+          fi
+
+          if ! wait_healthy "$env_path" "$candidate_compose"; then
+            compose "$env_path" "$candidate_compose" ps --all gateway || true
+            exit 1
+          fi
+
+          final_compose="$app_dir/.docker-compose-final-${run_token}.yml"
+          cp -- "$candidate_compose" "$final_compose"
+          chmod 644 "$final_compose"
+          mv -f -- "$final_compose" "$current_compose"
+
+          printf '%s\n' "$source_sha" > "$app_dir/.deployment-sha.next"
+          chmod 600 "$app_dir/.deployment-sha.next"
+          mv -f -- "$app_dir/.deployment-sha.next" "$app_dir/.deployment-sha"
+
+          activated=0
+          echo "Deployment succeeded for $target."
+          REMOTE
+
+          {
+            echo "### Deployment succeeded"
+            echo
+            echo "Target: $TARGET"
+            echo "Image: $IMAGE_REF"
+            echo "Source: $SOURCE_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
