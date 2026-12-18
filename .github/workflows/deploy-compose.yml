@@ -199,7 +199,7 @@ jobs:
             exit 1
           fi
 
-          app_dir="$HOME/opt/ai-gateway"
+          app_dir="$HOME/opt/inference"
           env_path="$app_dir/$env_file_name"
           candidate_compose="$app_dir/.docker-compose-${run_token}.yml"
           current_compose="$app_dir/docker-compose.yml"

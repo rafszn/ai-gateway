@@ -51,8 +51,8 @@ The docker group grants root equivalent access on the VPS. Use a dedicated deplo
 
 Create the deployment directory:
 
-    mkdir -p "$HOME/opt/ai-gateway"
-    chmod 700 "$HOME/opt/ai-gateway"
+    mkdir -p "$HOME/opt/inference"
+    chmod 700 "$HOME/opt/inference"
 
 The workflow stores environment files and the Compose definition in this directory. It uploads the Compose definition from the deployed commit; the VPS does not need a Git checkout.
 
@@ -101,11 +101,11 @@ Caddy must be able to reach the loopback ports. Do not add public firewall rules
 
 ## Runtime environment files
 
-Create $HOME/opt/ai-gateway/.env.staging and .env.production. Set permissions to 600. Keep them out of GitHub and the image. Use LF line endings.
+Create $HOME/opt/inference/.env.staging and .env.production. Set permissions to 600. Keep them out of GitHub and the image. Use LF line endings.
 
 Create or edit the files on the VPS:
 
-    cd "$HOME/opt/ai-gateway"
+    cd "$HOME/opt/inference"
     touch .env.staging .env.production
     chmod 600 .env.staging .env.production
     nano .env.staging
@@ -175,7 +175,7 @@ A successful workflow deployment validates the Compose configuration, pulls the 
 
 Check staging from the VPS:
 
-    cd "$HOME/opt/ai-gateway"
+    cd "$HOME/opt/inference"
     docker compose -p gateway-staging --env-file .env.staging config --quiet
     docker compose -p gateway-staging --env-file .env.staging ps
     docker compose -p gateway-staging --env-file .env.staging logs --tail=100 gateway
@@ -206,7 +206,7 @@ The deploy workflow restores the previous environment file and Compose service a
 
 For a manual rollback, find the previous pinned digest in the deployment job output, then set GATEWAY_IMAGE in the selected environment file to that digest. Pull and recreate the gateway:
 
-    cd "$HOME/opt/ai-gateway"
+    cd "$HOME/opt/inference"
     docker compose -p gateway-production --env-file .env.production pull gateway
     docker compose -p gateway-production --env-file .env.production up -d --no-build gateway
     docker compose -p gateway-production --env-file .env.production ps
