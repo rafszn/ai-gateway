@@ -257,10 +257,7 @@ jobs:
                 if (value ~ /^".*"$/) {
                   sub(/^"/, "", value)
                   sub(/"$/, "", value)
-                } else if (
-                  substr(value, 1, 1) == sprintf("%c", 39) &&
-                  substr(value, length(value), 1) == sprintf("%c", 39)
-                ) {
+                } else if (substr(value, 1, 1) == sprintf("%c", 39) && substr(value, length(value), 1) == sprintf("%c", 39)) {
                   value = substr(value, 2, length(value) - 2)
                 }
                 print value
