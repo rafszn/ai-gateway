@@ -20,6 +20,7 @@ RUN npm prune --omit=dev
 FROM base AS runtime
 
 COPY --from=build --chown=node:node /app /app
+RUN mkdir -p /app/logs && chown node:node /app/logs
 
 USER node
 
