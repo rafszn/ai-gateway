@@ -113,6 +113,9 @@ jobs:
       target: staging
       image_ref: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
       source_sha: ${{ github.sha }}
+    secrets:
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
 
   deploy_production:
     name: Deploy same image to production
@@ -132,3 +135,6 @@ jobs:
       target: production
       image_ref: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
       source_sha: ${{ github.sha }}
+    secrets:
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}

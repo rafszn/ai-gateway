@@ -2,6 +2,13 @@ name: Deploy Compose gateway
 
 on:
   workflow_call:
+    secrets:
+      VPS_SSH_KEY:
+        description: Private SSH key used to connect to the VPS
+        required: true
+      VPS_KNOWN_HOSTS:
+        description: Verified SSH host keys for the VPS
+        required: true
     inputs:
       target:
         description: Compose environment to update
