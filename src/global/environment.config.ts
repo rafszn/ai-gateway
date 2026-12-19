@@ -92,6 +92,7 @@ const envSchema = z.object({
   GATEWAY_MAX_LARGE_BODY_REQUESTS: z.coerce.number().int().min(1).default(20),
   GATEWAY_MAX_CONCURRENT_STREAMS: z.coerce.number().int().min(1).default(150),
   UPSTREAM_IDLE_TIMEOUT_MS: z.coerce.number().int().min(5_000).default(300_000),
+  GATEWAY_PROCESSES: z.coerce.number().int().min(1).max(8).default(1),
 });
 
 const parsed = envSchema.safeParse(process.env);
