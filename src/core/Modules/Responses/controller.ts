@@ -12,11 +12,17 @@ import type { RequestHandler, Response as ExpressResponse } from "express";
 import { sendOpenAiError } from "../../../global/library/openai-error.js";
 import { HTTP_STATUS } from "../../../global/constants/http-status-codes.js";
 import type { UsageStatus } from "../../../data/models/usage/usage.types.js";
+import { ConcurrencyGate } from "../../../global/library/concurrency-gate.js";
 import type { ApiKeyRecord } from "../../../data/models/api-key/api-key.types.js";
 import type { GatewayApiKeyContext } from "../../../global/middlewares/authenticate-api-key.js";
 
 const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
+const WATCHDOG_TICK_MS = 1_000;
+const HEARTBEAT_FRAME = Buffer.from(": ping\n\n");
+const upstreamStreamGate = new ConcurrencyGate(
+  cfg.GATEWAY_MAX_CONCURRENT_STREAMS,
+);
 
 interface ResponseUsage {
   inputTokens: number | null;
@@ -110,6 +116,18 @@ class ResponsesUsageTransform extends Transform {
   private readonly decoder = new StringDecoder("utf8");
   private pending = "";
   private latestUsage: ResponseUsage | null = null;
+  lastUpstreamAt = Date.now();
+  lastWriteAt = Date.now();
+  private endsAtFrameBoundary = true;
+
+  sendHeartbeat(now: number): void {
+    if (!this.endsAtFrameBoundary) {
+      return;
+    }
+
+    this.lastWriteAt = now;
+    this.push(HEARTBEAT_FRAME);
+  }
 
   get usage(): ResponseUsage | null {
     return this.latestUsage;
@@ -160,6 +178,13 @@ class ResponsesUsageTransform extends Transform {
     callback: TransformCallback,
   ): void {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
+    const now = Date.now();
+    this.lastUpstreamAt = now;
+    this.lastWriteAt = now;
+    this.endsAtFrameBoundary =
+      bytes.length >= 2 &&
+      bytes[bytes.length - 1] === 0x0a &&
+      bytes[bytes.length - 2] === 0x0a;
     this.inspect(this.decoder.write(bytes));
     callback(null, bytes);
   }
@@ -273,6 +298,8 @@ export const createResponse: RequestHandler = async (request, response) => {
   let quotaDisposition = "NOT_RESERVED";
   let usagePersisted = false;
   let finished = false;
+  let upstreamIdleTimedOut = false;
+  let releaseStreamSlot: (() => void) | null = null;
 
   const onRequestAborted = () => {
     clientDisconnected = true;
@@ -509,7 +536,36 @@ export const createResponse: RequestHandler = async (request, response) => {
       });
     }
 
+    releaseStreamSlot = upstreamStreamGate.tryAcquire();
+
+    if (!releaseStreamSlot) {
+      quotaDisposition = "REJECTED_GATEWAY_BUSY";
+
+      logger.warn("Responses request rejected: gateway at stream capacity", {
+        requestId,
+        limit: cfg.GATEWAY_MAX_CONCURRENT_STREAMS,
+      });
+
+      await finish({
+        status: "REJECTED",
+        httpStatus: HTTP_STATUS.SERVICE_UNAVAILABLE,
+        usage: null,
+      });
+
+      return sendOpenAiError(
+        response,
+        HTTP_STATUS.SERVICE_UNAVAILABLE,
+        {
+          message: "The gateway is at capacity. Retry shortly.",
+          type: "server_error",
+          code: "gateway_busy",
+        },
+        2,
+      );
+    }
+
     stage = "quota_reservation";
+
     logger.info("Responses quota reservation requested", {
       requestId,
       keyId: auth.key.id,
@@ -549,6 +605,36 @@ export const createResponse: RequestHandler = async (request, response) => {
           type: "rate_limit_error",
           code: "quota_exceeded",
           limits: quota.blockedLimits,
+        },
+        quota.retryAfterSeconds,
+      );
+    }
+
+    if (quota.type === "CONCURRENCY_LIMITED") {
+      quotaDisposition = "REJECTED_MEMBER_CONCURRENCY";
+
+      logger.warn("Responses member concurrency limit reached", {
+        requestId,
+        keyId: auth.key.id,
+        memberId: auth.memberId,
+        limit: cfg.MEMBER_MAX_CONCURRENT_REQUESTS,
+        retryAfterSeconds: quota.retryAfterSeconds,
+      });
+
+      await finish({
+        status: "REJECTED",
+        httpStatus: HTTP_STATUS.TOO_MANY_REQUESTS,
+        usage: null,
+      });
+
+      return sendOpenAiError(
+        response,
+        HTTP_STATUS.TOO_MANY_REQUESTS,
+        {
+          message: "Too many concurrent requests for this member",
+          type: "rate_limit_error",
+          code: "concurrency_limit_exceeded",
+          limits: ["concurrency"],
         },
         quota.retryAfterSeconds,
       );
@@ -641,13 +727,39 @@ export const createResponse: RequestHandler = async (request, response) => {
       const streamUsageTransform = new ResponsesUsageTransform();
       usageTransform = streamUsageTransform;
 
-      await pipeline(
-        Readable.fromWeb(
-          upstream.body as import("node:stream/web").ReadableStream<Uint8Array>,
-        ),
-        streamUsageTransform,
-        response,
-      );
+      const watchdog = setInterval(() => {
+        const now = Date.now();
+
+        if (response.writableNeedDrain) {
+          streamUsageTransform.lastUpstreamAt = now;
+          return;
+        }
+
+        if (
+          now - streamUsageTransform.lastUpstreamAt >=
+          cfg.UPSTREAM_IDLE_TIMEOUT_MS
+        ) {
+          upstreamIdleTimedOut = true;
+          abortController.abort();
+          return;
+        }
+
+        if (now - streamUsageTransform.lastWriteAt >= cfg.STREAM_HEARTBEAT_MS) {
+          streamUsageTransform.sendHeartbeat(now);
+        }
+      }, WATCHDOG_TICK_MS);
+
+      try {
+        await pipeline(
+          Readable.fromWeb(
+            upstream.body as import("node:stream/web").ReadableStream<Uint8Array>,
+          ),
+          streamUsageTransform,
+          response,
+        );
+      } finally {
+        clearInterval(watchdog);
+      }
 
       parsedResponseUsage = streamUsageTransform.usage;
 
@@ -707,11 +819,12 @@ export const createResponse: RequestHandler = async (request, response) => {
   } catch (error) {
     const failedStage = stage;
     const status = clientDisconnected ? "INTERRUPTED" : "FAILED";
-    const httpStatus =
-      upstreamStatus ??
-      (upstreamAttempted
-        ? HTTP_STATUS.BAD_GATEWAY
-        : HTTP_STATUS.SERVICE_UNAVAILABLE);
+    const httpStatus = upstreamIdleTimedOut
+      ? HTTP_STATUS.GATEWAY_TIMEOUT
+      : (upstreamStatus ??
+        (upstreamAttempted
+          ? HTTP_STATUS.BAD_GATEWAY
+          : HTTP_STATUS.SERVICE_UNAVAILABLE));
 
     await finish({
       status,
@@ -737,7 +850,25 @@ export const createResponse: RequestHandler = async (request, response) => {
         failedStage,
         upstreamStatus,
         providerRequestId,
+        upstreamIdleTimedOut,
       });
+
+      if (upstreamIdleTimedOut) {
+        // Say why the stream ended, rather than cutting the connection silently.
+        response.write(
+          `event: error\ndata: ${JSON.stringify({
+            type: "error",
+            error: {
+              type: "server_error",
+              code: "upstream_idle_timeout",
+              message: "The upstream model stopped sending data",
+            },
+          })}\n\n`,
+        );
+        response.end();
+        return;
+      }
+
       response.destroy();
       return;
     }
@@ -764,6 +895,8 @@ export const createResponse: RequestHandler = async (request, response) => {
       },
     );
   } finally {
+    releaseStreamSlot?.();
+    releaseStreamSlot = null;
     request.removeListener("aborted", onRequestAborted);
     response.removeListener("close", onResponseClose);
   }

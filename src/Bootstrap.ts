@@ -1,27 +1,18 @@
 import "reflect-metadata";
-import { container } from "tsyringe";
 import { dbInit } from "./data/init.js";
 import cfg from "./global/environment.config.js";
 import { initCronJobs } from "./cron-jobs/index.js";
 import { seedAdminAccess } from "./data/seed/admin.seed.js";
 import { registerIoc } from "./core/ext/ioc-registration.js";
-import { initializeMessaging } from "./core/ext/messaging.js";
-import { IOCTokens } from "./global/constants/ioc-tokens.js";
-import { IQuotaStore } from "./core/Modules/Quotas/contracts/quota-store.contract.js";
+import { redisClient } from "./core/infrastructure/Redis/client.js";
 
 async function bootstrap() {
   await dbInit();
-  initializeMessaging();
   await registerIoc();
   await seedAdminAccess();
 
-  const quotaStore = container.resolve<IQuotaStore>(IOCTokens.QuotaStore);
-  quotaStore.start();
-
-  const { PlatformWorker } = await import("./workers/platform.worker.js");
-  const worker = container.resolve(PlatformWorker);
-
-  await worker.start();
+  await redisClient.connect();
+  await redisClient.ping();
 
   const App = await import("./app.js");
   const app = new App.default();
@@ -32,4 +23,7 @@ async function bootstrap() {
   app.listen(port);
 }
 
-bootstrap();
+bootstrap().catch((error) => {
+  console.error("Startup failed:", error);
+  process.exit(1);
+});

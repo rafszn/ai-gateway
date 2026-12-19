@@ -13,23 +13,20 @@ import {
   type IApiKeyRepository,
 } from "../../data/models/api-key/index.js";
 import {
-  QuotaRepository,
-  type IQuotaRepository,
-} from "../../data/models/quota/index.js";
-import {
   UsageRepository,
   type IUsageRepository,
 } from "../../data/models/usage/index.js";
+import { redisClient } from "../infrastructure/Redis/client.js";
 import { IOCTokens } from "../../global/constants/ioc-tokens.js";
 import { withTransaction } from "../../data/transactions/mongo/index.js";
 import type { TransactionRunner } from "../../data/transactions/types.js";
 import type { IQuotaStore } from "../Modules/Quotas/contracts/quota-store.contract.js";
 import type { CacheService } from "../infrastructure/Cache/contracts/cache.contract.js";
 import { ResendMailAdapterImpl } from "../infrastructure/Mail/adapters/resend.adapter.js";
+import { QuotaStoreAdapter } from "../Modules/Quotas/adapters/redis-quota-store.adapter.js";
 import type { MailServiceContract } from "../infrastructure/Mail/contracts/mail.contract.js";
 import { MemoryCacheAdapterImpl } from "../infrastructure/Cache/adapters/memory-cache.adapter.js";
 import type { IApiKeyAuthCache } from "../Modules/Apikeys/contracts/api-key-auth-cache.contract.js";
-import { InMemoryQuotaStoreAdapter } from "../Modules/Quotas/adapters/in-memory-quota-store.adapter.js";
 import { InMemoryApiKeyAuthCacheAdapter } from "../Modules/Apikeys/adapters/in-memory-api-key-auth-cache.adapter.js";
 
 export const registerIoc = async (): Promise<void> => {
@@ -45,10 +42,6 @@ export const registerIoc = async (): Promise<void> => {
     IOCTokens.ApiKeyRepository,
     ApiKeyRepository,
   );
-  container.registerSingleton<IQuotaRepository>(
-    IOCTokens.QuotaRepository,
-    QuotaRepository,
-  );
   container.registerSingleton<IUsageRepository>(
     IOCTokens.UsageRepository,
     UsageRepository,
@@ -59,9 +52,10 @@ export const registerIoc = async (): Promise<void> => {
     InMemoryApiKeyAuthCacheAdapter,
   );
 
+  container.register(IOCTokens.RedisClient, { useValue: redisClient });
   container.registerSingleton<IQuotaStore>(
     IOCTokens.QuotaStore,
-    InMemoryQuotaStoreAdapter,
+    QuotaStoreAdapter,
   );
 
   container.register<TransactionRunner>(IOCTokens.TransactionRunner, {

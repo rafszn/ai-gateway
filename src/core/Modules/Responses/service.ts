@@ -66,17 +66,15 @@ class ResponsesService {
       outputReservationSource = "gateway_default";
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { max_output_tokens: _ignoredMaxOutputTokens, ...inputPayload } =
-      request;
-
     const needsFullInputReservation =
       typeof request.previous_response_id === "string" ||
       containsNonTextInput(request.input);
 
+    const body = JSON.stringify(request);
+
     const estimatedInputTokens = needsFullInputReservation
-     ? cfg.FOUNDRY_UNKNOWN_INPUT_RESERVATION_TOKENS
-     : Math.ceil(Buffer.byteLength(JSON.stringify(inputPayload), "utf8") / BYTES_PER_TOKEN);
+      ? cfg.FOUNDRY_UNKNOWN_INPUT_RESERVATION_TOKENS
+      : Math.ceil(Buffer.byteLength(body, "utf8") / BYTES_PER_TOKEN);
 
     const estimatedTokens = estimatedInputTokens + reservedOutputTokens;
 
@@ -103,7 +101,7 @@ class ResponsesService {
               : "application/json",
           "api-key": cfg.FOUNDRY_API_KEY,
         },
-        body: JSON.stringify(request),
+        body,
       },
     };
   }

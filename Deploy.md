@@ -25,7 +25,7 @@ Use an Ubuntu VPS with SSH key authentication. Confirm its architecture with:
 
 The included image workflow targets linux/amd64, which requires an x86_64 VPS. For an aarch64 VPS, change the workflow platform and configure an ARM64 build.
 
-Allow inbound TCP 22, 80, and 443. Restrict SSH to trusted source addresses where possible. Do not expose ports 5000 or 5001 publicly.
+Allow inbound TCP 22, 80, and 443 in both the VPS firewall and the cloud provider firewall or network security group. Restrict SSH to trusted source addresses where possible. Do not expose ports 5000 or 5001 publicly.
 
 Install Docker Engine and the Compose plugin from Docker’s official Ubuntu package repository:
 
@@ -68,7 +68,7 @@ Do not add firewall rules for ports 5000 or 5001.
 
 ## DNS and Caddy
 
-Create A records for the production and staging API hostnames that point to the VPS address. If using Cloudflare with Caddy managing certificates, use DNS only records.
+Create A records for `inference.rapid-minds.com` and `staging-inference.rapid-minds.com` that both point to `104.214.176.229`. If using Cloudflare with Caddy managing certificates, set both records to DNS only and remove any staging record that points to Vercel.
 
 Install Caddy on the VPS host using its official Ubuntu package source:
 
@@ -82,11 +82,11 @@ Install Caddy on the VPS host using its official Ubuntu package source:
 
 Edit /etc/caddy/Caddyfile with the site mappings below:
 
-    api.example.com {
+    inference.rapid-minds.com {
         reverse_proxy 127.0.0.1:5000
     }
 
-    staging-api.example.com {
+    staging-inference.rapid-minds.com {
         reverse_proxy 127.0.0.1:5001
     }
 
@@ -184,12 +184,14 @@ Use gateway-production and .env.production for production.
 
 Check the public route through Caddy:
 
-    curl -i https://staging-api.example.com/health
-    curl -i https://api.example.com/health
+    curl -i https://staging-inference.rapid-minds.com/health
+    curl -i https://inference.rapid-minds.com/health
 
 The application health endpoint reports process uptime and broker queue statistics. It does not continuously check MongoDB. Startup does not begin listening until MongoDB initialization, index synchronization, admin seeding, and worker startup have completed.
 
 The workflow checks container health on the VPS. It does not verify Caddy or public DNS. Check the public route after deployment.
+
+Both DNS names should resolve directly to the VPS address. Allow inbound TCP 80 and 443 in UFW and the cloud firewall or network security group. A timeout indicates that Caddy is not publicly reachable. A Vercel `DEPLOYMENT_NOT_FOUND` response means the staging DNS record still routes to Vercel instead of this VPS.
 
 Application console output is available through docker compose logs. The logger also writes detailed errors to /app/logs/error.log inside the container. No volume preserves that file across container replacement.
 

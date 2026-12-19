@@ -60,7 +60,6 @@ const envSchema = z.object({
     .max(2_000_000)
     .default(250_000),
 
-
   /* ---------- resend ---------- */
   RESEND_API_KEY: z.string().optional(),
   RESEND_FROM: z.string().optional(),
@@ -79,7 +78,20 @@ const envSchema = z.object({
 
   /* ---------- cache config ---------- */
   CACHE_DRIVER: z.enum(["redis", "memory"]).default("memory"),
-  REDIS_URL: z.string().optional(),
+  REDIS_URL: z.string().min(1),
+
+  /* ---------- gateway capacity ---------- */
+  REQUEST_BODY_LIMIT: z.string().default("20mb"),
+  GATEWAY_LARGE_BODY_BYTES: z.coerce
+    .number()
+    .int()
+    .min(65_536)
+    .default(1_048_576),
+  STREAM_HEARTBEAT_MS: z.coerce.number().int().min(1_000).default(15_000),
+  MEMBER_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().min(1).default(8),
+  GATEWAY_MAX_LARGE_BODY_REQUESTS: z.coerce.number().int().min(1).default(20),
+  GATEWAY_MAX_CONCURRENT_STREAMS: z.coerce.number().int().min(1).default(150),
+  UPSTREAM_IDLE_TIMEOUT_MS: z.coerce.number().int().min(5_000).default(300_000),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -88,41 +100,6 @@ if (!parsed.success) {
   throw new Error("Invalid environment variables");
 }
 
-const env = parsed.data;
-
-export const cfg = {
-  NODE_ENV: env.NODE_ENV,
-  PORT: Number(env.PORT),
-  APP_NAME: env.APP_NAME,
-  MONGO_URL: env.MONGO_URL,
-
-  SUPER_ADMIN_USERNAME: env.SUPER_ADMIN_USERNAME,
-  SUPER_ADMIN_PASSWORD: env.SUPER_ADMIN_PASSWORD,
-  ADMIN_JWT_SECRET: env.ADMIN_JWT_SECRET,
-
-  FOUNDRY_BASE_URL: env.FOUNDRY_BASE_URL,
-  FOUNDRY_API_KEY: env.FOUNDRY_API_KEY,
-  FOUNDRY_MAX_REQUEST_TOKENS: env.FOUNDRY_MAX_REQUEST_TOKENS,
-  FOUNDRY_DEFAULT_OUTPUT_RESERVATION_TOKENS:
-    env.FOUNDRY_DEFAULT_OUTPUT_RESERVATION_TOKENS,
-  FOUNDRY_UNKNOWN_INPUT_RESERVATION_TOKENS:
-    env.FOUNDRY_UNKNOWN_INPUT_RESERVATION_TOKENS,
-
-  RESEND_FROM: env.RESEND_FROM,
-  RESEND_API_KEY: env.RESEND_API_KEY,
-
-  CLOUDINARY_NAME: env.CLOUDINARY_NAME,
-  CLOUDINARY_API_KEY: env.CLOUDINARY_API_KEY,
-  CLOUDINARY_API_SECRET: env.CLOUDINARY_API_SECRET,
-
-  R2_ACCOUNT_ID: env.R2_ACCOUNT_ID,
-  R2_BUCKET_NAME: env.R2_BUCKET_NAME,
-  R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
-  R2_PUBLIC_BASE_URL: env.R2_PUBLIC_BASE_URL,
-  R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
-
-  CACHE_DRIVER: env.CACHE_DRIVER,
-  REDIS_URL: env.REDIS_URL,
-} as const;
+const cfg = parsed.data;
 
 export default cfg;

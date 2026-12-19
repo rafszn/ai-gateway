@@ -62,6 +62,10 @@ export type QuotaReserveResult =
       retryAfterSeconds: number;
     }
   | {
+      type: "CONCURRENCY_LIMITED";
+      retryAfterSeconds: number;
+    }
+  | {
       type: "REQUEST_TOO_LARGE";
       maximumReservationTokens: number;
       exceededLimits: QuotaLimitName[];

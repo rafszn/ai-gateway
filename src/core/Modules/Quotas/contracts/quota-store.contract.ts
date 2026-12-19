@@ -1,13 +1,10 @@
 import type {
   QuotaReserveResult,
   QuotaUsageSnapshot,
-  QuotaReservationRecord,
 } from "../../../../data/models/quota/quota.types.js";
 import type { ApiKeyLimits } from "../../../../data/models/api-key/api-key.types.js";
 
 export interface IQuotaStore {
-  start(): void;
-
   reserve(params: {
     now: Date;
     keyId: string;
@@ -21,12 +18,12 @@ export interface IQuotaStore {
     completedAt: Date;
     actualTokens: number;
     reservationId: string;
-  }): Promise<QuotaReservationRecord | null>;
+  }): Promise<boolean>;
 
   settleEstimate(params: {
     completedAt: Date;
     reservationId: string;
-  }): Promise<QuotaReservationRecord | null>;
+  }): Promise<boolean>;
 
   release(params: {
     completedAt: Date;
@@ -37,6 +34,4 @@ export interface IQuotaStore {
     now: Date;
     keyId: string;
   }): Promise<QuotaUsageSnapshot>;
-
-  flush(): Promise<void>;
 }

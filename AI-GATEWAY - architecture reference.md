@@ -165,12 +165,12 @@ The supplied APIM policy screenshots show hourly and daily token quotas, request
 
 Agreed starting tier presets, stored as editable limit values on each key rather than as a permanent tier dependency:
 
-| Monthly preset | Weekly cap | Daily cap | TPM |
-| --- | ---: | ---: | ---: |
-| 2B | 600M | 140M | 500k |
-| 1B | 300M | 70M | 250k |
-| 600M | 180M | 40M | 150k |
-| 300M | 90M | 20M | 150k |
+| Monthly preset | Weekly cap | Daily cap |  TPM |
+| -------------- | ---------: | --------: | ---: |
+| 2B             |       600M |      140M | 500k |
+| 1B             |       300M |       70M | 250k |
+| 600M           |       180M |       40M | 150k |
+| 300M           |        90M |       20M | 150k |
 
 The caps roughly follow weekly usage at 30% of monthly and daily usage at about twice the monthly fair share. These figures are starting presets and are expected to be tuned upward or customized per key. At the initial values, the first two TPM settings would take about 4 hours 40 minutes and 4 hours 27 minutes of sustained maximum use to spend their daily caps. The 300M preset's 150k TPM could spend its 20M daily cap in about 2 hours 13 minutes. This is accepted as a starting value because lowering TPM to roughly 67k to 83k for a 4 to 5 hour drain time could reject some expected large requests.
 
@@ -268,10 +268,31 @@ The Compose health check calls /health. This endpoint does not continuously chec
 
 The quota store and worker are process local. Keep one gateway container per environment and use separate MongoDB databases or accounts for staging and production. Deployments can briefly interrupt requests, and quota changes not flushed during the four second persistence interval may be lost.
 
-The deployment files are **APPLIED by source presence, not verified**. User supplied container logs identified the first startup failure: the logger attempted to create `/app/logs` while the process ran as the nonroot `node` user and received EACCES. The Dockerfile fix creates that directory and assigns it to `node`. A later Actions run built and published the updated image, but deployment stopped before pulling it because the previous failed staging container remained while `.env.staging` had no recorded image digest. The workflow intentionally rejects that ambiguous state. Remove only the confirmed stopped failed staging container on the VPS, then rerun the deploy. A healthy gateway remains unverified; DNS, production configuration, and database connectivity also remain unverified.
+**VERIFIED by public requests from this workspace on 2026-12-18.** Both `inference.rapid-minds.com` and `staging-inference.rapid-minds.com` resolve directly to `104.214.176.229`. TCP ports 80 and 443 are reachable; HTTP redirects to HTTPS through Caddy. HTTPS requests to `/health` return 200 with healthy gateway JSON on both hosts. Requests to `/docs` return 200 HTML, and `/` returns 200 JSON. This verifies the routes and TLS from this workspace; the root route is an API response, while `/docs` is the browser UI. The user reports both Docker deployments succeeded and earlier showed both containers healthy on loopback ports 5000 and 5001. The initial logger permission error, missing Azure NSG rules, and incorrect staging DNS route have been resolved.
 
-**APPLIED by source presence, not verified.** The first staging workflow log showed `VPS_SSH_KEY` and `VPS_KNOWN_HOSTS` resolving to empty values, although both secret names were present in the staging Environment. The caller in `.github/workflows/publish-images.yml` was not forwarding secrets to the reusable workflow. It now explicitly passes those two secrets for staging and production, and `.github/workflows/deploy-compose.yml` declares them as required `workflow_call` secrets. A subsequent user supplied run screenshot shows both secrets masked and the remote deployment script running, confirming secret forwarding and SSH access. That run failed when AWK parsed the multiline `else if` condition in `read_env_value`; the condition is now on one line. The deployment has not yet completed.
+**APPLIED by source presence; workflow success reported by user.** `.github/workflows/publish-images.yml` passes `VPS_SSH_KEY` and `VPS_KNOWN_HOSTS` to the reusable workflow, and `.github/workflows/deploy-compose.yml` declares them as required secrets. The AWK parsing error in `read_env_value` was corrected. User reports staging and production workflows now succeed.
 
 **APPLIED by source presence, not verified.** The VPS application directory is `$HOME/opt/inference`, as specified by the user. `.github/workflows/deploy-compose.yml` and the setup, environment file, health check, and rollback instructions in `Deploy.md` use this path. The latest VPS prompt confirms the deployment user is in `~/opt/inference`.
 
 **APPLIED by source presence, not verified.** `Deploy.md` now documents recovery from a failed first deployment. The failed container is retained for log inspection, while the blank image digest remains in the restored staging environment file; the next run requires the operator to remove the confirmed stopped failed container before retrying.
+
+**APPLIED by repository presence, not independently verified.** The current `Deploy.md` contains a numbered VPS deployment walkthrough for a Node monolith, including WSL Ubuntu SSH setup, firewall and Azure network security group rules, DNS and Caddy, environment files, GHCR access, GitHub Actions SSH secrets, staging and production deployment, health checks, and rollback. The previous proposal status was stale; this runbook is present in the working tree. Its commands have not been independently executed as part of this inspection.
+
+**PROPOSED in chat, not applied.** The user requested provider neutral Dockerfile and Compose templates for a Node monolith. The proposed Dockerfile retains the current TypeScript build and Node runtime model, creates the writable `/app/logs` directory needed by this application, and uses no Python toolchain. The proposed Compose file uses generic `app` service and `APP_*` variable names, a configurable container port and health path, a loopback host binding, and the existing container hardening and log rotation settings. This changes the current workflow contract: `.github/workflows/deploy-compose.yml` currently addresses the `gateway` service and reads `GATEWAY_IMAGE` and `GATEWAY_HOST_PORT`. Update that workflow and the runbook/environment examples before applying the generic Compose file to the active deployment. No build or Compose validation was run.
+
+## Redis quota enforcement and gateway capacity (2026-12-19)
+
+**SUPERSEDED.** The in-memory quota store, its 4 second Mongo flush, and the Mongo counter persistence path are replaced by the Redis store below. The in-memory adapter file has been deleted. Compression removed from the app.
+
+**PROPOSED in chat, not applied.** `QuotaStoreAdapter` in `src/core/Modules/Quotas/adapters/redis-quota-store.adapter.ts` implements `IQuotaStore` through two Lua scripts:
+
+- Reserve: checks the member concurrency lease, then the rolling TPM window, then the daily, weekly, and monthly counters. It reserves all of them atomically or rejects with `LIMITED` (with a computed Retry-After) or `CONCURRENCY_LIMITED`.
+- Finalize: settles to actual usage, charges the estimate, or releases. It runs once per reservation.
+
+Keys: `gw:quota:{keyId}:tpm`, `gw:quota:{keyId}:d|w|m:{period}`, `gw:lease:{memberId}`, `gw:res:{reservationId}`.
+
+**Decisions:** concurrency cap of 8 per member (configurable); 150 concurrent upstream streams per instance, returning 503 above that; 20 concurrent large bodies (1 MB or more); request body limit default 10mb; upstream idle timeout 120 s; heartbeat every 15 s, only at SSE frame boundaries; no compression for `/v1/responses` or `text/event-stream`; serialization happens once in `ResponsesService.prepare`.
+
+**Open:** `REDIS_URL` is now required. Lua scripts are unexecuted. Upstash latency is unmeasured. The 120 s idle timeout is unvalidated against reasoning pauses. Chunked uploads bypass the large-body gate. The broker and platform worker remain in-process. the idle timeout is now 300 seconds, default and tunable through UPSTREAM_IDLE_TIMEOUT_MS, and chunked uploads are counted by the large-body gate.
+
+Item 11 (messaging queue admission) is SUPERSEDED: the in-process broker, platform worker, and /health queue stats were removed on 2026-12-19.

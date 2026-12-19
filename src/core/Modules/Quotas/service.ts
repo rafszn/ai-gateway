@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type {
-  QuotaUsageSnapshot,
-  QuotaReservationRecord,
-} from "../../../data/models/quota/quota.types.js";
 import { container, inject, injectable } from "tsyringe";
+import type {
+  QuotaReserveResult,
+  QuotaUsageSnapshot,
+} from "../../../data/models/quota/quota.types.js";
 import { IOCTokens } from "../../../global/constants/ioc-tokens.js";
 import type { IQuotaStore } from "./contracts/quota-store.contract.js";
 import type { ApiKeyLimits } from "../../../data/models/api-key/api-key.types.js";
@@ -32,7 +32,7 @@ class QuotaService {
     memberId: string;
     limits: ApiKeyLimits;
     reservedTokens: number;
-  }) {
+  }): Promise<QuotaReserveResult> {
     assertPositiveSafeInteger(params.reservedTokens, "reservedTokens");
 
     return this.quotaStore.reserve({
@@ -45,7 +45,7 @@ class QuotaService {
   async completeWithUsage(params: {
     reservationId: string;
     actualTokens: number;
-  }): Promise<QuotaReservationRecord | null> {
+  }): Promise<boolean> {
     assertNonNegativeSafeInteger(params.actualTokens, "actualTokens");
 
     return this.quotaStore.settle({
@@ -54,9 +54,7 @@ class QuotaService {
     });
   }
 
-  async completeWithoutUsage(
-    reservationId: string,
-  ): Promise<QuotaReservationRecord | null> {
+  async completeWithoutUsage(reservationId: string): Promise<boolean> {
     return this.quotaStore.settleEstimate({
       reservationId,
       completedAt: new Date(),
